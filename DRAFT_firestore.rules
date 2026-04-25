@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // User Profile Rules
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+               data.keys().size() <= 8 &&
+               data.uid == request.auth.uid &&
+               data.email is string && data.email.size() <= 100 &&
+               data.createdAt is timestamp;
+      }
+
+      allow get: if isSignedIn();
+      allow list: if false; // Users shouldn't list all users
+      allow create: if isOwner(userId) && isValidUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isOwner(userId) && isValidUser(incoming()) && 
+                    incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'location', 'photoURL']) &&
+                    incoming().uid == existing().uid &&
+                    incoming().createdAt == existing().createdAt;
+    }
+
+    // Listing Rules
+    match /listings/{listingId} {
+      function isValidListing(data) {
+        return data.keys().hasAll(['id', 'type', 'category', 'title', 'price', 'priceUnit', 'ownerId', 'createdAt']) &&
+               data.keys().size() <= 12 &&
+               data.id == listingId &&
+               data.ownerId == request.auth.uid &&
+               data.type in ['car', 'property'] &&
+               data.category is string && data.category.size() <= 50 &&
+               data.title is string && data.title.size() <= 100 &&
+               data.price is number && data.price >= 0 &&
+               data.priceUnit in ['day', 'mo'] &&
+               data.createdAt is timestamp;
+      }
+
+      allow read: if true; // Public can search listings
+      allow create: if isSignedIn() && isValidListing(incoming()) && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isOwner(existing().ownerId) && isValidListing(incoming()) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'price', 'priceUnit', 'images', 'rating']) &&
+                    incoming().ownerId == existing().ownerId &&
+                    incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && isOwner(existing().ownerId);
+    }
+
+    // Chat Message Rules
+    match /users/{userId}/messages/{messageId} {
+      function isValidMessage(data) {
+        return data.keys().hasAll(['id', 'userId', 'role', 'content', 'timestamp']) &&
+               data.keys().size() == 5 &&
+               data.userId == userId &&
+               data.role in ['user', 'model'] &&
+               data.content is string && data.content.size() <= 5000 &&
+               data.timestamp is timestamp;
+      }
+
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidMessage(incoming()) && incoming().timestamp == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
